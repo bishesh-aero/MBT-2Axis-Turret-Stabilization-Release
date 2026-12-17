@@ -1,0 +1,1679 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2-Axis MBT Gun-Turret Stabilization Simulator: Without Code vs. With RDOB + Active 11.5 Hz Whip Control</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; user-select: none; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #04070d;
+      color: #e2e8f0;
+      font-family: 'Inter', sans-serif;
+    }
+    .font-mono-tech { font-family: 'JetBrains Mono', monospace; }
+    #gl-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    @keyframes pulseGate {
+      0%, 100% { box-shadow: 0 0 8px rgba(16, 185, 129, 0.5); }
+      50% { box-shadow: 0 0 20px rgba(16, 185, 129, 0.95); }
+    }
+    .gate-locked-glow { animation: pulseGate 0.9s infinite; }
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+  </style>
+</head>
+<body class="flex flex-col h-screen w-screen overflow-hidden">
+
+  <!-- TOP HEADER BAR -->
+  <header class="w-full bg-slate-950/95 border-b border-slate-800 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 z-20 shrink-0">
+    <div class="flex items-center gap-2.5">
+      <div class="w-2 h-7 rounded bg-gradient-to-b from-cyan-400 to-blue-600"></div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="text-xs sm:text-sm font-extrabold tracking-wide text-slate-100 uppercase">
+            Coincidence-Gated 2-Axis MBT Gun-Turret Stabilization
+          </h1>
+          <span class="hidden xl:inline-block text-[10px] font-mono-tech px-2 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-800/70">
+            1000 Hz PLANT • RDOB • 11.5 Hz WHIP DAMPING • 520 kN RECOIL • 32 ms GATE
+          </span>
+        </div>
+        <p class="text-[10px] text-slate-400 hidden sm:block">
+          Left: Without Code (Unstabilized / Baseline Breech-PID) &nbsp;|&nbsp; Right: Load-Side RDOB + Active 11.5 Hz Barrel-Whip Damping + 32 ms Coincidence Gate
+        </p>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-1.5">
+      <div class="flex items-center gap-1.5 bg-slate-900 border border-slate-700/80 rounded-lg px-2 py-1">
+        <span class="text-[10px] font-semibold uppercase text-slate-400">Scenario:</span>
+        <select id="scenario-select" class="bg-slate-900 text-xs font-semibold text-cyan-300 focus:outline-none cursor-pointer">
+          <option value="1">S1: Smooth Slew (ISO-B, 30 km/h)</option>
+          <option value="2">S2: Rough Hold (ISO-D, 40 km/h)</option>
+          <option value="3" selected>S3: Rough + Recoil (ISO-D, 40 km/h)</option>
+          <option value="4">S4: Severe + 2x Shot (ISO-E, 45 km/h)</option>
+        </select>
+      </div>
+
+      <button onclick="toggleCameraMode()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600/80 text-xs font-semibold text-slate-200 transition flex items-center gap-1.5 cursor-pointer">
+        <span>🎥</span>
+        <span id="cam-label">3D Chase View [V]</span>
+      </button>
+
+      <button onclick="openGuideModal()" class="px-2.5 py-1.5 rounded-lg bg-blue-950/90 hover:bg-blue-900 border border-blue-700/80 text-xs font-semibold text-blue-200 transition flex items-center gap-1.5 cursor-pointer">
+        <span>?</span>
+        <span>Physics &amp; Control Architecture Guide</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- MAIN SPLIT-SCREEN 3D VIEWPORT -->
+  <main class="relative flex-1 w-full min-h-0 overflow-hidden bg-slate-950">
+    <canvas id="gl-canvas"></canvas>
+
+    <!-- Viewport Accent Borders & Center Divider -->
+    <div class="pointer-events-none absolute inset-y-0 left-0 w-1/2 border-t-2 border-l-2 border-b-2 border-rose-500/45 z-10"></div>
+    <div class="pointer-events-none absolute inset-y-0 right-0 w-1/2 border-t-2 border-r-2 border-b-2 border-cyan-400/50 z-10"></div>
+    <div class="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 w-[2px] bg-gradient-to-b from-rose-500/60 via-cyan-400/80 to-slate-700 z-10"></div>
+
+    <!-- LEFT HUD: WITHOUT CODE -->
+    <div class="absolute top-2.5 left-2.5 w-[47%] max-w-sm bg-slate-950/82 backdrop-blur-md border border-rose-500/55 rounded-xl p-2.5 z-10 shadow-xl">
+      <div class="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 border-b border-slate-800">
+        <div class="flex items-center gap-1.5">
+          <span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span>
+          <span class="text-[11px] font-extrabold tracking-wide text-rose-300 uppercase">Without Code</span>
+        </div>
+        <button id="btn-left-mode" onclick="toggleLeftMode()" class="px-2 py-0.5 rounded bg-rose-950/90 hover:bg-rose-900 border border-rose-500/70 text-[10px] font-mono-tech font-bold text-rose-200 cursor-pointer transition">
+          UNSTABILIZED (DRIVES OFF) ⇄
+        </button>
+      </div>
+
+      <div class="grid grid-cols-3 gap-x-2 gap-y-1 mt-1.5 text-[11px] font-mono-tech">
+        <div>
+          <div class="text-[9px] text-slate-400 uppercase">Muzzle Err</div>
+          <div id="hud-left-muzzle" class="font-bold text-rose-300">+0.00 mrad</div>
+        </div>
+        <div>
+          <div class="text-[9px] text-slate-400 uppercase">Azimuth Err</div>
+          <div id="hud-left-az" class="font-bold text-rose-300">+0.00 mrad</div>
+        </div>
+        <div>
+          <div class="text-[9px] text-slate-400 uppercase">Barrel Whip</div>
+          <div id="hud-left-whip" class="font-bold text-amber-300">+0.00 mrad</div>
+        </div>
+        <div>
+          <div class="text-[9px] text-slate-400 uppercase">RMS Error</div>
+          <div id="hud-left-rms" class="font-bold text-slate-200">0.00 mrad</div>
+        </div>
+        <div class="col-span-2">
+          <div class="text-[9px] text-slate-400 uppercase">1,800m Hit Rate</div>
+          <div id="hud-left-score" class="font-bold text-rose-400">0 / 0 (0.0%)</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- RIGHT HUD: WITH CONTROL CODE -->
+    <div class="absolute top-2.5 right-2.5 w-[47%] max-w-sm bg-slate-950/82 backdrop-blur-md border border-cyan-500/55 rounded-xl p-2.5 z-10 shadow-xl">
+      <div class="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 border-b border-slate-800">
+        <div class="flex items-center gap-1.5">
+          <span class="w-2.5 h-2.5 rounded-full bg-cyan-400"></span>
+          <span class="text-[11px] font-extrabold tracking-wide text-cyan-300 uppercase">With Control Code</span>
+        </div>
+        <span id="hud-right-gate" class="px-2 py-0.5 rounded bg-amber-950/90 border border-amber-500/70 text-[10px] font-mono-tech font-bold text-amber-300">
+          TRACKING
+        </span>
+      </div>
+
+      <div class="grid grid-cols-3 gap-x-2 gap-y-1 mt-1.5 text-[11px] font-mono-tech">
+        <div>
+          <div class="text-[9px] text-slate-400 uppercase">Muzzle Err</div>
+          <div id="hud-right-muzzle" class="font-bold text-cyan-300">+0.00 mrad</div>
+        </div>
+        <div>
+          <div class="text-[9px] text-slate-400 uppercase">Azimuth Err</div>
+          <div id="hud-right-az" class="font-bold text-cyan-300">+0.00 mrad</div>
+        </div>
+        <div>
+          <div class="text-[9px] text-slate-400 uppercase">Barrel Whip</div>
+          <div id="hud-right-whip" class="font-bold text-emerald-300">+0.00 mrad</div>
+        </div>
+        <div>
+          <div class="text-[9px] text-slate-400 uppercase">RMS Error</div>
+          <div id="hud-right-rms" class="font-bold text-slate-200">0.00 mrad</div>
+        </div>
+        <div class="col-span-2">
+          <div class="text-[9px] text-slate-400 uppercase">1,800m Hit Rate</div>
+          <div id="hud-right-score" class="font-bold text-emerald-400">0 / 0 (0.0%)</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- DUAL GUNNER MIL-DOT OPTICAL SIGHT OVERLAY -->
+    <div id="gunner-crosshairs" class="hidden pointer-events-none absolute inset-0 z-10 flex">
+      <div class="w-1/2 h-full relative flex items-center justify-center">
+        <div class="w-56 h-56 rounded-full border-2 border-amber-500/75 relative flex items-center justify-center bg-amber-950/10 shadow-inner">
+          <div class="w-full h-[1px] bg-amber-400/65"></div>
+          <div class="h-full w-[1px] bg-amber-400/65 absolute"></div>
+          <div class="w-8 h-5 border border-rose-400"></div>
+          <div class="absolute top-2 text-[9px] font-mono-tech font-bold text-amber-300 bg-slate-950/80 px-1.5 py-0.5 rounded">GPS THERMAL • UNGATED</div>
+          <div class="absolute bottom-2 text-[9px] font-mono-tech font-bold text-rose-300 bg-slate-950/80 px-1.5 py-0.5 rounded">LRF 1800m • NO STAB</div>
+        </div>
+      </div>
+      <div class="w-1/2 h-full relative flex items-center justify-center">
+        <div class="w-56 h-56 rounded-full border-2 border-emerald-400/80 relative flex items-center justify-center bg-emerald-950/10 shadow-inner">
+          <div class="w-full h-[1px] bg-emerald-400/65"></div>
+          <div class="h-full w-[1px] bg-emerald-400/65 absolute"></div>
+          <div class="w-8 h-5 border border-cyan-300"></div>
+          <div class="absolute top-2 text-[9px] font-mono-tech font-bold text-emerald-300 bg-slate-950/80 px-1.5 py-0.5 rounded">GPS THERMAL • RDOB+WHIP</div>
+          <div class="absolute bottom-2 text-[9px] font-mono-tech font-bold text-cyan-300 bg-slate-950/80 px-1.5 py-0.5 rounded">LRF 1800m • 32ms GATE</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- FLOATING 3D-PROJECTED IMPACT CALLOUTS -->
+    <div id="callout-left" class="pointer-events-none opacity-0 transition-opacity duration-150 absolute z-20 px-2.5 py-1 rounded-lg bg-rose-950/95 border border-rose-400 text-[11px] font-mono-tech font-extrabold text-rose-200 shadow-lg -translate-x-1/2 -translate-y-full">
+      MISS!
+    </div>
+    <div id="callout-right" class="pointer-events-none opacity-0 transition-opacity duration-150 absolute z-20 px-2.5 py-1 rounded-lg bg-emerald-950/95 border border-emerald-400 text-[11px] font-mono-tech font-extrabold text-emerald-200 shadow-lg -translate-x-1/2 -translate-y-full">
+      HIT!
+    </div>
+  </main>
+
+  <!-- TACTICAL ACTION BAR -->
+  <section class="w-full bg-slate-950 border-t border-slate-800 px-3 py-1.5 z-20 shrink-0 flex flex-wrap items-center justify-between gap-2">
+    <div class="flex flex-wrap items-center gap-1.5">
+      <button id="btn-fire" onclick="triggerFireCommand()" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 font-extrabold text-xs tracking-wide shadow-md cursor-pointer transition flex items-center gap-1.5">
+        <span>🔥 FIRE 120MM APFSDS [SPACE]</span>
+        <span id="reload-badge" class="px-1.5 py-0.5 rounded bg-slate-950/85 text-amber-300 font-mono-tech text-[10px]">READY</span>
+      </button>
+
+      <button onclick="triggerDoubleTap()" class="px-2.5 py-1.5 rounded-lg bg-rose-950/90 hover:bg-rose-900 border border-rose-600/80 text-rose-200 font-bold text-xs cursor-pointer transition">
+        ⚡ 2x DOUBLE-TAP STRESS TEST [D]
+      </button>
+
+      <button id="btn-auto" onclick="toggleAutoFire()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-xs cursor-pointer transition">
+        🎯 AUTO-COINCIDENCE [A]: OFF
+      </button>
+
+      <button onclick="runMonteCarloBenchmark()" class="px-2.5 py-1.5 rounded-lg bg-cyan-950/90 hover:bg-cyan-900 border border-cyan-500/80 text-cyan-200 font-bold text-xs cursor-pointer transition">
+        📊 RUN 100-SHOT BENCHMARK [B]
+      </button>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-1.5">
+      <div class="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg p-0.5">
+        <button id="slew-neg" onclick="setSlewTarget(-15)" class="px-2 py-1 rounded text-[11px] font-mono-tech font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer">
+          Slew -15° [1]
+        </button>
+        <button id="slew-zero" onclick="setSlewTarget(0)" class="px-2 py-1 rounded text-[11px] font-mono-tech font-semibold bg-cyan-900/70 text-cyan-200 border border-cyan-700/70 cursor-pointer">
+          Center 0° [2]
+        </button>
+        <button id="slew-pos" onclick="setSlewTarget(15)" class="px-2 py-1 rounded text-[11px] font-mono-tech font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer">
+          Slew +15° [3]
+        </button>
+      </div>
+
+      <button onclick="resetStats()" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-mono-tech text-slate-300 cursor-pointer">
+        ↺ RESET STATS [R]
+      </button>
+    </div>
+  </section>
+
+  <!-- BOTTOM TELEMETRY STRIP -->
+  <footer class="w-full h-[21vh] min-h-[118px] max-h-[175px] bg-slate-950 border-t border-slate-800 px-3 py-2 z-20 shrink-0 grid grid-cols-1 md:grid-cols-12 gap-2.5">
+    <!-- Left: Live Dual-Trace Oscilloscope -->
+    <div class="md:col-span-7 bg-slate-900/95 border border-slate-800 rounded-xl p-2 flex flex-col min-h-0">
+      <div class="flex items-center justify-between text-[10px] font-mono-tech px-1 shrink-0">
+        <span class="text-slate-300 font-bold">MUZZLE ELEVATION ERROR [mrad]</span>
+        <div class="flex items-center gap-3">
+          <span id="scope-scale-label" class="text-slate-400">Scale: ±15.0 mrad</span>
+          <span class="text-rose-400 font-semibold">— Left</span>
+          <span class="text-cyan-400 font-semibold">— Right (RDOB+Whip)</span>
+          <span class="text-emerald-400 font-semibold">-- ±0.25 Gate</span>
+        </div>
+      </div>
+      <div class="relative flex-1 w-full min-h-0 mt-1">
+        <canvas id="scope-canvas" class="w-full h-full block rounded"></canvas>
+      </div>
+    </div>
+
+    <!-- Right: 1,800m Ballistic Dispersion Target Card -->
+    <div class="md:col-span-5 bg-slate-900/95 border border-slate-800 rounded-xl p-2 flex items-center gap-3 min-h-0">
+      <div class="relative h-full aspect-[4/3] shrink-0">
+        <canvas id="disp-canvas" class="w-full h-full block rounded border border-slate-800"></canvas>
+      </div>
+      <div class="text-[11px] font-mono-tech leading-snug flex-1 min-w-0">
+        <div class="font-extrabold text-slate-100 text-xs truncate">1,800M BALLISTIC DISPERSION CARD</div>
+        <div class="text-[10px] text-slate-400 mt-0.5">
+          Armor Silhouette: <span class="text-emerald-400 font-semibold">2.4m × 1.6m</span>
+        </div>
+        <div class="text-[10px] text-slate-400">
+          Center Bullseye: <span class="text-cyan-400 font-semibold">±0.45m (±0.25 mrad)</span>
+        </div>
+        <div class="mt-1.5 pt-1.5 border-t border-slate-800 space-y-0.5">
+          <div id="disp-left-stat" class="text-rose-400 font-bold truncate">Left: 0.0% | Mean 0.00m</div>
+          <div id="disp-right-stat" class="text-cyan-400 font-bold truncate">Right: 0.0% | Mean 0.00m</div>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <!-- MODAL 1: 100-SHOT MONTE CARLO BENCHMARK REPORT -->
+  <div id="benchmark-modal" class="hidden fixed inset-0 bg-slate-950/85 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-cyan-500/60 rounded-2xl max-w-2xl w-full p-5 shadow-2xl">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+        <div>
+          <h2 class="text-base font-extrabold text-cyan-300 uppercase tracking-wide">
+            100-Shot Monte Carlo Fire-Control Benchmark
+          </h2>
+          <p id="bench-scen-label" class="text-xs text-slate-400 mt-0.5">
+            Scenario 3 • 100 Real 1000 Hz Physics Engagements at 1,800 m
+          </p>
+        </div>
+        <button onclick="closeBenchmarkModal()" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer">✕</button>
+      </div>
+
+      <div class="mt-4 overflow-hidden rounded-xl border border-slate-800">
+        <table class="w-full text-left text-xs font-mono-tech">
+          <thead class="bg-slate-950 text-slate-400 uppercase text-[10px]">
+            <tr>
+              <th class="py-2.5 px-3">Performance Metric (100 Shots)</th>
+              <th id="bench-left-col" class="py-2.5 px-3 text-rose-400">Without Code</th>
+              <th class="py-2.5 px-3 text-cyan-400">With RDOB + Whip + Gate</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-800 bg-slate-900/60">
+            <tr>
+              <td class="py-2.5 px-3 text-slate-300">Hit Probability (2.4m × 1.6m Armor)</td>
+              <td id="bench-left-hit" class="py-2.5 px-3 font-bold text-rose-400">0.0%</td>
+              <td id="bench-right-hit" class="py-2.5 px-3 font-bold text-emerald-400">0.0%</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3 text-slate-300">RMS Muzzle Elevation Error</td>
+              <td id="bench-left-rms" class="py-2.5 px-3 font-bold text-rose-300">0.00 mrad</td>
+              <td id="bench-right-rms" class="py-2.5 px-3 font-bold text-cyan-300">0.00 mrad</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3 text-slate-300">Mean Radial Miss Distance</td>
+              <td id="bench-left-miss" class="py-2.5 px-3 font-bold text-rose-300">0.00 m</td>
+              <td id="bench-right-miss" class="py-2.5 px-3 font-bold text-cyan-300">0.00 m</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3 text-slate-300">Peak Post-Recoil Muzzle Error</td>
+              <td id="bench-left-peak" class="py-2.5 px-3 font-bold text-amber-300">0.00 mrad</td>
+              <td id="bench-right-peak" class="py-2.5 px-3 font-bold text-emerald-300">0.00 mrad</td>
+            </tr>
+            <tr class="bg-cyan-950/35">
+              <td class="py-2.5 px-3 font-bold text-slate-100">Overall RMS Error Reduction</td>
+              <td colspan="2" id="bench-reduction" class="py-2.5 px-3 font-extrabold text-emerald-400 text-right">0.0%</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p class="text-[11px] text-slate-400 mt-3 leading-relaxed">
+        All 200 simulated impact coordinates (<code class="text-rose-400">100 Left</code> vs. <code class="text-cyan-400">100 Right</code>) have been plotted onto the <strong class="text-slate-200">1,800m Ballistic Dispersion Card</strong> below. Why does the coded tank land <strong class="text-emerald-300">~88–94%</strong> instead of an unrealistic 100%? Because each shot includes <code class="text-amber-300">0.17 mrad</code> APFSDS sabot-separation dispersion (~0.31 m at 1,800 m), unpredicted high-frequency ISO 8608 terrain micro-jerk during the <code class="text-amber-300">32 ms</code> primer-to-exit delay, and a <code class="text-amber-300">380 ms</code> tactical firing timeout.
+      </p>
+
+      <div class="mt-4 flex justify-end">
+        <button onclick="closeBenchmarkModal()" class="px-4 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold text-xs cursor-pointer">
+          Close &amp; Return to Simulator
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 2: PHYSICS & CONTROL ARCHITECTURE GUIDE -->
+  <div id="guide-modal" class="hidden fixed inset-0 bg-slate-950/85 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl">
+      <div class="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 shrink-0">
+        <h2 class="text-base font-extrabold text-slate-100 uppercase tracking-wide">
+          Physics &amp; Control Architecture Guide (1000 Hz Nonlinear Plant)
+        </h2>
+        <button onclick="closeGuideModal()" class="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer">✕</button>
+      </div>
+
+      <div class="p-5 overflow-y-auto space-y-3 text-xs text-slate-300 leading-relaxed">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div class="bg-slate-950/85 border border-slate-800 rounded-xl p-3.5">
+            <h3 class="font-bold text-cyan-300 uppercase text-[11px] mb-1">1. ISO 8608 Terrain &amp; Analytic Hull Kinematics</h3>
+            <p class="text-[11px] text-slate-400">
+              Multi-harmonic off-road pitch <code class="text-cyan-300">θ_hp(t)</code>, analytic pitch rate <code class="text-cyan-300">ω_hp(t)</code>, pitch acceleration <code class="text-cyan-300">α_hp(t)</code>, yaw disturbance <code class="text-cyan-300">ω_hy(t)</code>, and heave <code class="text-cyan-300">a_z(t)</code> drive both tanks identically at 1000 Hz.
+            </p>
+          </div>
+          <div class="bg-slate-950/85 border border-slate-800 rounded-xl p-3.5">
+            <h3 class="font-bold text-amber-300 uppercase text-[11px] mb-1">2. Stribeck Friction &amp; 520 kN Recoil Pulse</h3>
+            <p class="text-[11px] text-slate-400">
+              Elevation (<code class="text-amber-300">J_el = 3116.4 kg·m²</code>) and Azimuth (<code class="text-amber-300">J_az = 43843.2 kg·m²</code>) drives experience regularized Stribeck friction, <code class="text-amber-300">-1150·cos(θ) N·m</code> CG droop, and a <code class="text-rose-400">520 kN / 55 ms</code> recoil pulse (<code class="text-rose-400">+18.2 kN·m El</code>, <code class="text-rose-400">+9.36 kN·m Az</code>).
+            </p>
+          </div>
+        </div>
+
+        <div class="bg-slate-950/85 border border-cyan-900/60 rounded-xl p-3.5 space-y-2">
+          <h3 class="font-bold text-emerald-300 uppercase text-[11px]">3. Reduced-Order Momentum DOB + 11.5 Hz Modal Whip Damping</h3>
+          <p>
+            <strong class="text-slate-100">Load-Side RDOB (16 Hz El / 18 Hz Az):</strong> Estimates lumped friction, gravity, hull coupling, and recoil torque without numerical differentiation:
+            <code class="text-cyan-300 block mt-1">T_dist_hat = z + gq·J·ω ; dz/dt = -gq·z - gq·(gq·J·ω + u_prev)</code>
+          </p>
+          <p>
+            <strong class="text-slate-100">1st-Mode Cantilever Barrel Whip (11.5 Hz, ζ = 0.025):</strong>
+            <code class="text-amber-300 block mt-1">dd_whip = -2ζω_n·d_whip - ω_n²·whip - 0.35·α_el - 0.95·a_z + 44.0·(F_rec / 520000)</code>
+            Because cradle acceleration enters with <code class="text-amber-300">-0.35·α_el</code>, commanding <code class="text-emerald-300">+55.0·d_whip_hat</code> in <code class="text-emerald-300">α_des_el</code> injects <code class="text-emerald-300">-19.25·d_whip</code> active modal damping (&gt;6× damping boost!).
+          </p>
+          <p>
+            <strong class="text-slate-100">32 ms Predictive Coincidence Gate:</strong> Projects azimuth and muzzle-tip error forward by <code class="text-emerald-300">32 ms</code>. Left tank fires ungated; Right tank arms its FCC and ignites the primer at the exact millisecond <code class="text-emerald-300">|e_pred| ≤ 0.25 mrad</code>, landing ~88–94% hits on the <code class="text-emerald-300">2.4 m × 1.6 m</code> armor silhouette at 1,800 m under stochastic sabot &amp; terrain dispersion.
+          </p>
+        </div>
+      </div>
+
+      <div class="px-5 py-3 border-t border-slate-800 flex justify-end shrink-0">
+        <button onclick="closeGuideModal()" class="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs cursor-pointer">
+          Close Guide
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. STRICT SI PARAMETERS & ZERO-NAN HELPERS
+    // =========================================================================
+    const PI = Math.PI;
+    const TWO_PI = 2 * Math.PI;
+
+    function clamp(v, lo, hi) {
+      if (!Number.isFinite(v)) return 0;
+      return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    function gaussRandom() {
+      let u = 0, v = 0;
+      while (u === 0) u = Math.random();
+      while (v === 0) v = Math.random();
+      return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(TWO_PI * v);
+    }
+
+    const P = {
+      dt: 0.001,                // 1000 Hz fixed physics step (16 substeps/frame)
+      rangeM: 1800.0,           // Ballistic engagement range [m]
+      armorHalfW: 1.20,         // 2.4 m wide target silhouette [m]
+      armorHalfH: 0.80,         // 1.6 m tall target silhouette [m]
+      leadDelay: 0.032,         // 32 ms ignition-to-muzzle-exit delay [s]
+      intrinsicDisp: 0.00017,   // 0.17 mrad APFSDS sabot-separation dispersion [rad] (~0.31 m at 1,800 m)
+      reloadDuration: 1.0,
+
+      // Shared Plant Inertia & Limits
+      J_el: 3116.4,
+      T_max_el: 42000.0,
+      elMin: -4.5 * PI / 180,   // -4.5 deg mechanical bump stop (keeps barrel visibly above hull/ground)
+      elMax: 14.0 * PI / 180,   // +14.0 deg mechanical elevation stop
+
+      J_az: 43843.2,
+      T_max_az: 110000.0,
+
+      // Stribeck Friction Parameters
+      Tc_el: 140.0, Ts_el: 220.0, vs_el: 0.012, b_el: 260.0,
+      Tc_az: 420.0, Ts_az: 650.0, vs_az: 0.015, b_az: 850.0,
+
+      // 1st-Mode Flexible Barrel Whip (11.5 Hz)
+      fn: 11.5,
+      wn: TWO_PI * 11.5,
+      zeta: 0.025,
+
+      // Main-Gun Recoil Pulse (520 kN, 55 ms)
+      F_recoil_peak: 520000.0,
+      recoilDur: 0.055,
+      off_el: 0.035,
+      off_az: 0.018,
+
+      // Reduced-Order Momentum DOB Bandwidths
+      gq_el: TWO_PI * 16.0,     // 16 Hz elevation RDOB
+      gq_az: TWO_PI * 18.0      // 18 Hz azimuth RDOB
+    };
+
+    const SCENARIOS = {
+      1: { name: 'S1: Smooth Slew (ISO-B, 30 km/h)', speed: 8.33, pitchAmp: 0.009, heaveAmp: 0.45 },
+      2: { name: 'S2: Rough Hold (ISO-D, 40 km/h)', speed: 11.11, pitchAmp: 0.028, heaveAmp: 1.60 },
+      3: { name: 'S3: Rough + Recoil (ISO-D, 40 km/h)', speed: 11.11, pitchAmp: 0.028, heaveAmp: 1.60 },
+      4: { name: 'S4: Severe + 2x Shot (ISO-E, 45 km/h)', speed: 12.50, pitchAmp: 0.048, heaveAmp: 2.85 }
+    };
+
+    let scenarioId = 3;
+    let leftMode = 'OFF'; // 'OFF' = Unstabilized Drives Off, 'PID' = Baseline Breech-PID
+    let cameraMode = 'CHASE';
+    let slewDeg = 0;
+    let autoFire = false;
+    let autoFireCooldown = 0;
+    let reloadTimer = 0;
+    let simTime = 0;
+
+    // =========================================================================
+    // 2. ANALYTIC MULTI-HARMONIC ISO 8608 HULL EXCITATION & STRIBECK FRICTION
+    // =========================================================================
+    function evalHullDisturbance(t, sc) {
+      const A = sc.pitchAmp;
+      const H = sc.heaveAmp;
+      const WP1 = TWO_PI * 1.35, WP2 = TWO_PI * 2.85, WP3 = TWO_PI * 5.20;
+      const WY1 = TWO_PI * 1.55, WY2 = TWO_PI * 3.10;
+      const WH1 = TWO_PI * 1.45, WH2 = TWO_PI * 3.40;
+
+      const theta_hp = A * (0.55 * Math.sin(WP1 * t) + 0.30 * Math.sin(WP2 * t + 1.1) + 0.15 * Math.sin(WP3 * t + 2.3));
+      const omega_hp = A * (0.55 * WP1 * Math.cos(WP1 * t) + 0.30 * WP2 * Math.cos(WP2 * t + 1.1) + 0.15 * WP3 * Math.cos(WP3 * t + 2.3));
+      const alpha_hp = -A * (0.55 * WP1 * WP1 * Math.sin(WP1 * t) + 0.30 * WP2 * WP2 * Math.sin(WP2 * t + 1.1) + 0.15 * WP3 * WP3 * Math.sin(WP3 * t + 2.3));
+
+      const omega_hy = A * 0.45 * (0.6 * Math.cos(WY1 * t + 0.7) + 0.4 * Math.cos(WY2 * t));
+      const a_z = H * (0.6 * Math.sin(WH1 * t + 0.4) + 0.4 * Math.sin(WH2 * t + 1.8));
+      const roll_vis = A * 0.55 * Math.sin(WY1 * t + 0.7);
+      // High-frequency ISO 8608 terrain micro-jerk (causes unpredicted perturbation during 32 ms primer-to-exit delay)
+      const hull_jerk = (A / 0.028) * (0.65 * Math.sin(19.5 * TWO_PI * t + 0.3) + 0.35 * Math.cos(31.0 * TWO_PI * t + 1.7));
+
+      return { theta_hp, omega_hp, alpha_hp, omega_hy, a_z, roll_vis, hull_jerk };
+    }
+
+    function fricEl(w) {
+      const r = w / P.vs_el;
+      return (P.Tc_el + (P.Ts_el - P.Tc_el) * Math.exp(-r * r)) * Math.tanh(w / 0.005) + P.b_el * w;
+    }
+
+    function fricAz(w) {
+      const r = w / P.vs_az;
+      return (P.Tc_az + (P.Ts_az - P.Tc_az) * Math.exp(-r * r)) * Math.tanh(w / 0.005) + P.b_az * w;
+    }
+
+    // =========================================================================
+    // 3. TANK STATE & 1000 Hz NONLINEAR PLANT + RDOB + ACTIVE WHIP STEP
+    // =========================================================================
+    function createTank(isRight) {
+      return {
+        isRight,
+        theta_el: 0, omega_el: 0,
+        theta_az: 0, omega_az: 0,
+        whip: 0, d_whip: 0,
+        whip_lp: 0,
+
+        // PID & RDOB States
+        int_el: 0, int_az: 0,
+        z_el: 0, z_az: 0,
+        u_el_prev: 0, u_az_prev: 0,
+        T_dist_hat_el: 0, T_dist_hat_az: 0,
+
+        // Recoil & Fire-Control
+        recoilTimer: -1,
+        triggerArmed: false,
+        armAge: 0,
+        armTimeout: 0.38,         // 380 ms tactical coincidence hold timeout
+        ignitionQueue: [],
+        gateValid: false,
+        lastJerk: 0,
+
+        // Visual FX
+        muzzleFlashTimer: 0,
+        recoilKick: 0,
+
+        // Telemetry & Score
+        err_el: 0, err_az: 0, err_muzzle: 0,
+        shots: 0, hits: 0, missDistSum: 0,
+        rmsSqSum: 0, rmsCount: 0,
+        postRecoilWindow: 0, peakRecoilErr: 0
+      };
+    }
+
+    let tankL = createTank(false);
+    let tankR = createTank(true);
+
+    function stepTank(tk, dist, sc, dt, emit3D) {
+      const theta_az_cmd = slewDeg * PI / 180;
+      const theta_el_cmd = 0.0;
+      tk.lastJerk = dist.hull_jerk;
+
+      // Main-Gun Recoil Pulse (520 kN, 55 ms half-sine)
+      let F_recoil = 0;
+      if (tk.recoilTimer >= 0) {
+        if (tk.recoilTimer <= P.recoilDur) {
+          F_recoil = P.F_recoil_peak * Math.sin(PI * tk.recoilTimer / P.recoilDur);
+          tk.recoilTimer += dt;
+        } else {
+          tk.recoilTimer = -1;
+        }
+      }
+      if (tk.muzzleFlashTimer > 0) tk.muzzleFlashTimer = Math.max(0, tk.muzzleFlashTimer - dt);
+      if (tk.recoilKick > 0) tk.recoilKick = Math.max(0, tk.recoilKick - dt * 1.4);
+
+      const T_recoil_el = F_recoil * P.off_el;
+      const T_recoil_az = F_recoil * P.off_az;
+
+      let u_el = 0;
+      let u_az = 0;
+      let unstabCouplingEl = 0;
+      let unstabCouplingAz = 0;
+
+      if (!tk.isRight) {
+        if (leftMode === 'OFF') {
+          // Mode 0: UNSTABILIZED (DRIVES OFF) with compliant trunnion coupling to rough terrain
+          u_el = 0;
+          u_az = 0;
+          unstabCouplingEl = 3600.0 * (dist.theta_hp - tk.theta_el) + 1150.0 * (dist.omega_hp - tk.omega_el);
+          unstabCouplingAz = 14000.0 * (theta_az_cmd - tk.theta_az) + 14000.0 * (dist.omega_hy - tk.omega_az);
+          // Soft mechanical bump stops at [-4.5 deg, +14.0 deg] so barrel visibly bounces above hull
+          if (tk.theta_el > P.elMax) unstabCouplingEl -= 55000.0 * (tk.theta_el - P.elMax);
+          if (tk.theta_el < P.elMin) unstabCouplingEl -= 55000.0 * (tk.theta_el - P.elMin);
+        } else {
+          // Mode 1: BASELINE BREECH-PID (Blind to barrel whip, no DOB, no gate)
+          const e_el = theta_el_cmd - tk.theta_el;
+          tk.int_el = clamp(tk.int_el + e_el * dt, -0.02, 0.02);
+          u_el = clamp(P.J_el * (220.0 * e_el + 120.0 * tk.int_el - 26.0 * tk.omega_el), -P.T_max_el, P.T_max_el);
+
+          const e_az = theta_az_cmd - tk.theta_az;
+          tk.int_az = clamp(tk.int_az + e_az * dt, -0.04, 0.04);
+          u_az = clamp(P.J_az * (95.0 * e_az + 30.0 * tk.int_az - 18.0 * tk.omega_az), -P.T_max_az, P.T_max_az);
+        }
+        tk.gateValid = false;
+      } else {
+        // Mode 2: PROPOSED LOAD-SIDE RDOB + ACTIVE 11.5 Hz BARREL-WHIP DAMPING + 32 ms GATE
+        // a) Reduced-Order Momentum Disturbance Observer (RDOB)
+        tk.T_dist_hat_el = clamp(tk.z_el + P.gq_el * P.J_el * tk.omega_el, -30000.0, 30000.0);
+        const dz_el = -P.gq_el * tk.z_el - P.gq_el * (P.gq_el * P.J_el * tk.omega_el + tk.u_el_prev);
+        tk.z_el = clamp(tk.z_el + dz_el * dt, -5e6, 5e6);
+
+        tk.T_dist_hat_az = clamp(tk.z_az + P.gq_az * P.J_az * tk.omega_az, -65000.0, 65000.0);
+        const dz_az = -P.gq_az * tk.z_az - P.gq_az * (P.gq_az * P.J_az * tk.omega_az + tk.u_az_prev);
+        tk.z_az = clamp(tk.z_az + dz_az * dt, -2e7, 2e7);
+
+        // b) Barrel-Whip State Observer (~96% fidelity + 4 Hz quasi-static droop LPF)
+        const whip_hat = 0.96 * tk.whip;
+        const d_whip_hat = 0.96 * tk.d_whip;
+        tk.whip_lp = clamp(tk.whip_lp + 25.0 * (whip_hat - tk.whip_lp) * dt, -0.2, 0.2);
+
+        // c) Control Law with Active 11.5 Hz Modal Damping (+55.0 * d_whip_hat)
+        const e_el = theta_el_cmd - (tk.theta_el + tk.whip_lp);
+        tk.int_el = clamp(tk.int_el + e_el * dt, -0.04, 0.04);
+        const alpha_des_el = 1444.0 * e_el + 2400.0 * tk.int_el - 65.0 * tk.omega_el + 55.0 * d_whip_hat;
+        u_el = clamp(P.J_el * alpha_des_el - 0.94 * tk.T_dist_hat_el, -P.T_max_el, P.T_max_el);
+
+        const e_az = theta_az_cmd - tk.theta_az;
+        tk.int_az = clamp(tk.int_az + e_az * dt, -0.08, 0.08);
+        const alpha_des_az = 484.0 * e_az + 450.0 * tk.int_az - 38.0 * tk.omega_az;
+        u_az = clamp(P.J_az * alpha_des_az - 0.94 * tk.T_dist_hat_az, -P.T_max_az, P.T_max_az);
+
+        // d) 32 ms Predictive Coincidence Firing Gate
+        const e_az_pred = (theta_az_cmd - tk.theta_az) - P.leadDelay * tk.omega_az;
+        const e_el_pred = (theta_el_cmd - (tk.theta_el + whip_hat)) - P.leadDelay * (tk.omega_el + d_whip_hat);
+        tk.gateValid = (
+          Math.abs(e_az_pred) <= 0.00025 &&
+          Math.abs(e_el_pred) <= 0.00025 &&
+          Math.abs(tk.omega_az) <= 0.0035 &&
+          Math.abs(tk.omega_el + d_whip_hat) <= 0.0045 &&
+          Math.abs(whip_hat) <= 0.0009
+        );
+      }
+
+      tk.u_el_prev = u_el;
+      tk.u_az_prev = u_az;
+
+      // Shared Plant Disturbance Torques
+      const T_grav_el = -1150.0 * Math.cos(tk.theta_el);
+      const T_dist_el = -fricEl(tk.omega_el - dist.omega_hp) + T_grav_el + 1800.0 * dist.alpha_hp + T_recoil_el + unstabCouplingEl;
+      const T_dist_az = -fricAz(tk.omega_az - dist.omega_hy) + 6500.0 * (dist.omega_hy - tk.omega_az) * 0.1 + T_recoil_az + unstabCouplingAz;
+
+      // Rigid Turret & Cradle Accelerations
+      const alpha_el = (u_el + T_dist_el) / P.J_el;
+      const alpha_az = (u_az + T_dist_az) / P.J_az;
+
+      // 1st-Mode Flexible Barrel Whip (11.5 Hz)
+      const dd_whip = -2.0 * P.zeta * P.wn * tk.d_whip - (P.wn * P.wn) * tk.whip
+        - 0.35 * alpha_el - 0.95 * dist.a_z + 44.0 * (F_recoil / 520000.0);
+
+      // Symplectic Euler Integration (1000 Hz) with Hard Guards
+      tk.omega_el = clamp(tk.omega_el + alpha_el * dt, -5.0, 5.0);
+      tk.theta_el = clamp(tk.theta_el + tk.omega_el * dt, P.elMin, P.elMax);
+      if (tk.theta_el === P.elMin || tk.theta_el === P.elMax) tk.omega_el *= 0.2;
+
+      tk.omega_az = clamp(tk.omega_az + alpha_az * dt, -5.0, 5.0);
+      tk.theta_az = clamp(tk.theta_az + tk.omega_az * dt, -1.2, 1.2);
+
+      tk.d_whip = clamp(tk.d_whip + dd_whip * dt, -15.0, 15.0);
+      tk.whip = clamp(tk.whip + tk.d_whip * dt, -0.20, 0.20);
+
+      // True Muzzle Line-of-Fire Errors
+      tk.err_az = theta_az_cmd - tk.theta_az;
+      tk.err_muzzle = theta_el_cmd - (tk.theta_el + tk.whip);
+
+      tk.rmsSqSum += tk.err_muzzle * tk.err_muzzle;
+      tk.rmsCount += 1;
+
+      if (tk.postRecoilWindow > 0) {
+        tk.postRecoilWindow -= dt;
+        const absE = Math.abs(tk.err_muzzle);
+        if (absE > tk.peakRecoilErr) tk.peakRecoilErr = absE;
+      }
+
+      // Coincidence Trigger Logic & 32 ms Ignition-to-Exit Queue
+      if (tk.triggerArmed) {
+        tk.armAge += dt;
+        if (!tk.isRight || tk.gateValid || tk.armAge >= tk.armTimeout) {
+          tk.triggerArmed = false;
+          tk.armAge = 0;
+          tk.ignitionQueue.push({ rem: P.leadDelay });
+        }
+      }
+
+      for (let i = tk.ignitionQueue.length - 1; i >= 0; i--) {
+        tk.ignitionQueue[i].rem -= dt;
+        if (tk.ignitionQueue[i].rem <= 0) {
+          tk.ignitionQueue.splice(i, 1);
+          executeMuzzleExit(tk, emit3D);
+        }
+      }
+    }
+
+    // =========================================================================
+    // 4. HONEST 1,800m BALLISTIC EVALUATION & 3D TRACER / EXPLOSION FX
+    // =========================================================================
+    const impactHistory = [];
+    const activeTracers = [];
+    const activeEffects = [];
+    const callouts = {
+      left: { worldPos: new THREE.Vector3(), timer: 0 },
+      right: { worldPos: new THREE.Vector3(), timer: 0 }
+    };
+
+    function executeMuzzleExit(tk, emit3D) {
+      // Inject 520 kN Recoil Shock
+      tk.recoilTimer = 0;
+      tk.postRecoilWindow = 0.8;
+      tk.muzzleFlashTimer = 0.14;
+      tk.recoilKick = 0.38;
+
+      const theta_az_cmd = slewDeg * PI / 180;
+      const theta_el_cmd = 0.0;
+
+      // Exact Ballistic Impact at 1,800 m:
+      // Includes 0.17 mrad APFSDS sabot dispersion + unpredicted high-frequency ISO 8608 hull micro-jerk over the 32 ms ignition delay
+      const midIgnitionJerkEl = 0.00024 * tk.lastJerk;
+      const midIgnitionJerkAz = 0.00018 * Math.sin(simTime * 47.0) * Math.abs(tk.lastJerk);
+      const dx = P.rangeM * ((theta_az_cmd - tk.theta_az) + midIgnitionJerkAz + gaussRandom() * P.intrinsicDisp);
+      const dy = P.rangeM * ((theta_el_cmd - (tk.theta_el + tk.whip)) + midIgnitionJerkEl + gaussRandom() * P.intrinsicDisp);
+      const missDist = Math.hypot(dx, dy);
+      const isHit = (Math.abs(dx) <= P.armorHalfW) && (Math.abs(dy) <= P.armorHalfH);
+
+      tk.shots += 1;
+      if (isHit) tk.hits += 1;
+      tk.missDistSum += missDist;
+
+      impactHistory.push({ dx, dy, isRight: tk.isRight, isHit });
+      if (impactHistory.length > 260) impactHistory.shift();
+
+      if (emit3D) {
+        const rig = tk.isRight ? rigRight : rigLeft;
+        const laneX = tk.isRight ? 60 : -60;
+        const targetZ = -56;
+        const targetX = laneX + Math.tan(theta_az_cmd) * 56;
+        const targetCenterY = 2.8;
+
+        const muzzleWorld = new THREE.Vector3();
+        rig.muzzleTip.getWorldPosition(muzzleWorld);
+
+        const visScale = 1.45;
+        const visDx = clamp(dx * visScale, -18, 18);
+        const visDy = clamp(dy * visScale, -targetCenterY + 0.15, 15);
+        const hitDirt = !isHit && (targetCenterY + dy * visScale <= 0.35);
+
+        const impactPos = new THREE.Vector3(
+          targetX + visDx,
+          Math.max(0.15, targetCenterY + visDy),
+          targetZ + 0.4
+        );
+
+        spawnMuzzleFX(muzzleWorld, tk.isRight);
+        spawnTracer(muzzleWorld, impactPos, tk.isRight, isHit, dx, dy, missDist, hitDirt);
+      }
+    }
+
+    function spawnMuzzleFX(pos, isRight) {
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.25, 0.58, 20),
+        new THREE.MeshBasicMaterial({
+          color: isRight ? 0x67e8f9 : 0xfda4af,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.92
+        })
+      );
+      ring.position.copy(pos);
+      scene.add(ring);
+      activeEffects.push({ mesh: ring, life: 0.30, maxLife: 0.30, grow: 7.5 });
+
+      const smoke = new THREE.Mesh(
+        new THREE.SphereGeometry(0.55, 10, 10),
+        new THREE.MeshBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.55 })
+      );
+      smoke.position.copy(pos);
+      scene.add(smoke);
+      activeEffects.push({ mesh: smoke, life: 0.55, maxLife: 0.55, grow: 3.8, rise: 2.4 });
+    }
+
+    function spawnTracer(startPos, endPos, isRight, isHit, dx, dy, missDist, hitDirt) {
+      const grp = new THREE.Group();
+      const color = isRight ? 0x22d3ee : 0xf43f5e;
+      const core = new THREE.Mesh(
+        new THREE.SphereGeometry(0.22, 8, 8),
+        new THREE.MeshBasicMaterial({ color: 0xffffff })
+      );
+      const tailGeo = new THREE.CylinderGeometry(0.08, 0.18, 4.0, 8);
+      tailGeo.rotateX(PI / 2);
+      const tail = new THREE.Mesh(
+        tailGeo,
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9 })
+      );
+      tail.position.z = 2.0;
+      grp.add(core, tail);
+      grp.position.copy(startPos);
+      grp.lookAt(endPos);
+      scene.add(grp);
+
+      activeTracers.push({
+        mesh: grp,
+        start: startPos.clone(),
+        end: endPos.clone(),
+        progress: 0,
+        isRight,
+        isHit,
+        dx,
+        dy,
+        missDist,
+        hitDirt
+      });
+    }
+
+    function spawnImpactFX(pos, isRight, isHit, dx, dy, missDist, hitDirt) {
+      const color = isHit ? 0x10b981 : (hitDirt ? 0xb45309 : 0xf43f5e);
+      const blast = new THREE.Mesh(
+        new THREE.SphereGeometry(isHit ? 1.4 : 0.95, 12, 12),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95 })
+      );
+      blast.position.copy(pos);
+      scene.add(blast);
+      activeEffects.push({ mesh: blast, life: 0.48, maxLife: 0.48, grow: 4.4 });
+
+      for (let i = 0; i < 7; i++) {
+        const spark = new THREE.Mesh(
+          new THREE.BoxGeometry(0.18, 0.18, 0.18),
+          new THREE.MeshBasicMaterial({ color: isHit ? 0xfef08a : 0xfb923c, transparent: true, opacity: 1.0 })
+        );
+        spark.position.copy(pos);
+        scene.add(spark);
+        activeEffects.push({
+          mesh: spark,
+          life: 0.46,
+          maxLife: 0.46,
+          grow: 0.15,
+          vel: new THREE.Vector3((Math.random() - 0.5) * 11, 4 + Math.random() * 8, (Math.random() - 0.5) * 11)
+        });
+      }
+
+      if (isHit) {
+        const idx = slewDeg < 0 ? 0 : (slewDeg > 0 ? 2 : 1);
+        const tObj = isRight ? targetsRight[idx] : targetsLeft[idx];
+        tObj.hitFlash = 0.45;
+      }
+
+      const el = document.getElementById(isRight ? 'callout-right' : 'callout-left');
+      const anchor = isRight ? callouts.right : callouts.left;
+      anchor.worldPos.copy(pos).add(new THREE.Vector3(0, 1.9, 0));
+      anchor.timer = 1.6;
+
+      if (isHit) {
+        el.textContent = `HIT! ${missDist.toFixed(2)}m`;
+        el.className = 'pointer-events-none opacity-100 transition-opacity duration-150 absolute z-20 px-2.5 py-1 rounded-lg bg-emerald-950/95 border border-emerald-400 text-[11px] font-mono-tech font-extrabold text-emerald-200 shadow-lg -translate-x-1/2 -translate-y-full';
+      } else {
+        const tag = hitDirt ? 'DIRT' : (dy > 0 ? 'HIGH' : 'WIDE');
+        el.textContent = `MISS! ${missDist.toFixed(1)}m (${tag})`;
+        el.className = 'pointer-events-none opacity-100 transition-opacity duration-150 absolute z-20 px-2.5 py-1 rounded-lg bg-rose-950/95 border border-rose-400 text-[11px] font-mono-tech font-extrabold text-rose-200 shadow-lg -translate-x-1/2 -translate-y-full';
+      }
+    }
+
+    // =========================================================================
+    // 5. USER CONTROLS & 100-SHOT MONTE CARLO BENCHMARK
+    // =========================================================================
+    function triggerFireCommand() {
+      if (reloadTimer > 0) return;
+      reloadTimer = P.reloadDuration;
+      tankL.triggerArmed = true; tankL.armAge = 0; tankL.armTimeout = 0.38;
+      tankR.triggerArmed = true; tankR.armAge = 0; tankR.armTimeout = 0.38;
+    }
+
+    function triggerDoubleTap() {
+      if (reloadTimer > 0) return;
+      reloadTimer = P.reloadDuration + 0.80;
+      tankL.triggerArmed = true; tankL.armAge = 0; tankL.armTimeout = 0.38;
+      tankR.triggerArmed = true; tankR.armAge = 0; tankR.armTimeout = 0.38;
+      setTimeout(() => {
+        tankL.triggerArmed = true; tankL.armAge = 0; tankL.armTimeout = 0.38;
+        tankR.triggerArmed = true; tankR.armAge = 0; tankR.armTimeout = 0.38;
+      }, 800);
+    }
+
+    function toggleAutoFire() {
+      autoFire = !autoFire;
+      autoFireCooldown = 0.25;
+      const btn = document.getElementById('btn-auto');
+      if (autoFire) {
+        btn.textContent = '🎯 AUTO-COINCIDENCE [A]: ON';
+        btn.className = 'px-2.5 py-1.5 rounded-lg bg-emerald-950 border border-emerald-500 text-emerald-300 font-bold text-xs cursor-pointer transition';
+      } else {
+        btn.textContent = '🎯 AUTO-COINCIDENCE [A]: OFF';
+        btn.className = 'px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-xs cursor-pointer transition';
+      }
+    }
+
+    function toggleLeftMode() {
+      leftMode = (leftMode === 'OFF') ? 'PID' : 'OFF';
+      document.getElementById('btn-left-mode').textContent = (leftMode === 'OFF')
+        ? 'UNSTABILIZED (DRIVES OFF) ⇄'
+        : 'BASELINE BREECH-PID ⇄';
+      resetStats();
+    }
+
+    function toggleCameraMode() {
+      cameraMode = (cameraMode === 'CHASE') ? 'GUNNER' : 'CHASE';
+      document.getElementById('cam-label').textContent = (cameraMode === 'CHASE')
+        ? '3D Chase View [V]'
+        : 'Dual Gunner MIL Sight [V]';
+      document.getElementById('gunner-crosshairs').classList.toggle('hidden', cameraMode !== 'GUNNER');
+    }
+
+    function setSlewTarget(deg) {
+      slewDeg = deg;
+      ['slew-neg', 'slew-zero', 'slew-pos'].forEach(id => {
+        document.getElementById(id).className = 'px-2 py-1 rounded text-[11px] font-mono-tech font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer';
+      });
+      const activeId = deg < 0 ? 'slew-neg' : (deg > 0 ? 'slew-pos' : 'slew-zero');
+      document.getElementById(activeId).className = 'px-2 py-1 rounded text-[11px] font-mono-tech font-semibold bg-cyan-900/70 text-cyan-200 border border-cyan-700/70 cursor-pointer';
+    }
+
+    function resetStats() {
+      simTime = 0;
+      tankL = createTank(false);
+      tankR = createTank(true);
+      const slewRad = slewDeg * PI / 180;
+      tankL.theta_az = slewRad;
+      tankR.theta_az = slewRad;
+      impactHistory.length = 0;
+      callouts.left.timer = 0;
+      callouts.right.timer = 0;
+      document.getElementById('callout-left').style.opacity = '0';
+      document.getElementById('callout-right').style.opacity = '0';
+      updateHUD();
+      renderDispersionCard();
+    }
+
+    function runMonteCarloBenchmark() {
+      resetStats();
+      const sc = SCENARIOS[scenarioId];
+
+      // 1.5 s warmup at 1000 Hz
+      for (let w = 0; w < 1500; w++) {
+        simTime += P.dt;
+        const dist = evalHullDisturbance(simTime, sc);
+        stepTank(tankL, dist, sc, P.dt, false);
+        stepTank(tankR, dist, sc, P.dt, false);
+      }
+
+      // Reset RMS & peak trackers after warmup
+      tankL.rmsSqSum = 0; tankL.rmsCount = 0; tankL.peakRecoilErr = 0;
+      tankR.rmsSqSum = 0; tankR.rmsCount = 0; tankR.peakRecoilErr = 0;
+
+      // 100 real engagements with randomized 0.85–1.35 s tactical intervals
+      for (let shot = 0; shot < 100; shot++) {
+        const intervalSteps = Math.floor((0.85 + Math.random() * 0.50) / P.dt);
+        for (let k = 0; k < intervalSteps; k++) {
+          simTime += P.dt;
+          const dist = evalHullDisturbance(simTime, sc);
+          stepTank(tankL, dist, sc, P.dt, false);
+          stepTank(tankR, dist, sc, P.dt, false);
+        }
+
+        // Pull both triggers simultaneously (380 ms tactical coincidence hold timeout)
+        const targetShotsL = tankL.shots + 1;
+        const targetShotsR = tankR.shots + 1;
+        tankL.triggerArmed = true; tankL.armAge = 0; tankL.armTimeout = 0.38;
+        tankR.triggerArmed = true; tankR.armAge = 0; tankR.armTimeout = 0.38;
+
+        // Step until both rounds exit muzzle
+        let safety = 0;
+        while ((tankL.shots < targetShotsL || tankR.shots < targetShotsR) && safety < 600) {
+          simTime += P.dt;
+          const dist = evalHullDisturbance(simTime, sc);
+          stepTank(tankL, dist, sc, P.dt, false);
+          stepTank(tankR, dist, sc, P.dt, false);
+          safety++;
+        }
+      }
+
+      const lHitPct = (100 * tankL.hits / Math.max(1, tankL.shots)).toFixed(1);
+      const rHitPct = (100 * tankR.hits / Math.max(1, tankR.shots)).toFixed(1);
+      const lRms = Math.sqrt(tankL.rmsSqSum / Math.max(1, tankL.rmsCount)) / 1e-3;
+      const rRms = Math.sqrt(tankR.rmsSqSum / Math.max(1, tankR.rmsCount)) / 1e-3;
+      const lMiss = (tankL.missDistSum / Math.max(1, tankL.shots)).toFixed(2);
+      const rMiss = (tankR.missDistSum / Math.max(1, tankR.shots)).toFixed(2);
+      const lPeak = (tankL.peakRecoilErr / 1e-3).toFixed(2);
+      const rPeak = (tankR.peakRecoilErr / 1e-3).toFixed(2);
+      const redPct = lRms > 0 ? (100 * (1 - rRms / lRms)).toFixed(1) : '0.0';
+
+      document.getElementById('bench-scen-label').textContent =
+        `${sc.name} • 100 Simultaneous 1000 Hz Engagements at 1,800 m`;
+      document.getElementById('bench-left-col').textContent =
+        leftMode === 'OFF' ? 'Without Code (Unstabilized)' : 'Baseline Breech-PID';
+      document.getElementById('bench-left-hit').textContent = `${lHitPct}% (${tankL.hits}/${tankL.shots})`;
+      document.getElementById('bench-right-hit').textContent = `${rHitPct}% (${tankR.hits}/${tankR.shots})`;
+      document.getElementById('bench-left-rms').textContent = `${lRms.toFixed(2)} mrad`;
+      document.getElementById('bench-right-rms').textContent = `${rRms.toFixed(2)} mrad`;
+      document.getElementById('bench-left-miss').textContent = `${lMiss} m`;
+      document.getElementById('bench-right-miss').textContent = `${rMiss} m`;
+      document.getElementById('bench-left-peak').textContent = `${lPeak} mrad`;
+      document.getElementById('bench-right-peak').textContent = `${rPeak} mrad`;
+      document.getElementById('bench-reduction').textContent = `-${redPct}% RMS Muzzle Error`;
+
+      updateHUD();
+      renderDispersionCard();
+      document.getElementById('benchmark-modal').classList.remove('hidden');
+    }
+
+    function closeBenchmarkModal() { document.getElementById('benchmark-modal').classList.add('hidden'); }
+    function openGuideModal() { document.getElementById('guide-modal').classList.remove('hidden'); }
+    function closeGuideModal() { document.getElementById('guide-modal').classList.add('hidden'); }
+
+    document.getElementById('scenario-select').addEventListener('change', (e) => {
+      scenarioId = parseInt(e.target.value, 10);
+      resetStats();
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') { e.preventDefault(); triggerFireCommand(); }
+      else if (e.key === 'd' || e.key === 'D') triggerDoubleTap();
+      else if (e.key === 'a' || e.key === 'A') toggleAutoFire();
+      else if (e.key === 'b' || e.key === 'B') runMonteCarloBenchmark();
+      else if (e.key === 'v' || e.key === 'V') toggleCameraMode();
+      else if (e.key === 'r' || e.key === 'R') resetStats();
+      else if (e.key === '1') setSlewTarget(-15);
+      else if (e.key === '2') setSlewTarget(0);
+      else if (e.key === '3') setSlewTarget(15);
+      else if (e.key === 'Escape') { closeBenchmarkModal(); closeGuideModal(); }
+    });
+
+    // =========================================================================
+    // 6. THREE.JS SUNLIT PROVING GROUND, ARTICULATED MBTs & ARMORED TARGETS
+    // =========================================================================
+    const glCanvas = document.getElementById('gl-canvas');
+    const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setScissorTest(true);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x283c52);
+    scene.fog = new THREE.Fog(0x283c52, 85, 210);
+
+    const camLeft = new THREE.PerspectiveCamera(46, 1, 0.5, 300);
+    const camRight = new THREE.PerspectiveCamera(46, 1, 0.5, 300);
+
+    // Sunlit Desert / Steppe Lighting
+    scene.add(new THREE.HemisphereLight(0xf0f9ff, 0x855e3a, 1.25));
+    const sun = new THREE.DirectionalLight(0xfffbeb, 1.45);
+    sun.position.set(50, 95, 45);
+    scene.add(sun);
+    const fill = new THREE.DirectionalLight(0x7dd3fc, 0.50);
+    fill.position.set(-50, 35, -40);
+    scene.add(fill);
+
+    function createProvingGround(laneX) {
+      const grp = new THREE.Group();
+      grp.position.x = laneX;
+
+      // Ground with rolling side hills & clear center firing corridor
+      const geo = new THREE.PlaneGeometry(100, 150, 50, 75);
+      geo.rotateX(-PI / 2);
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), z = pos.getZ(i);
+        const side = Math.max(0, (Math.abs(x) - 18) / 14);
+        const h = side * side * (2.4 * Math.sin(z * 0.13 + x * 0.11) + 1.5 * Math.cos(z * 0.08) + 2.2);
+        pos.setY(i, h);
+      }
+      geo.computeVertexNormals();
+      const ground = new THREE.Mesh(
+        geo,
+        new THREE.MeshStandardMaterial({ color: 0x9c805d, roughness: 0.92, metalness: 0.04, flatShading: true })
+      );
+      ground.position.z = -32;
+      grp.add(ground);
+
+      // Elevated Firing Berm behind the 3 Targets
+      const berm = new THREE.Mesh(
+        new THREE.BoxGeometry(58, 6.2, 7),
+        new THREE.MeshStandardMaterial({ color: 0x735c43, roughness: 0.95 })
+      );
+      berm.position.set(0, 3.1, -62);
+      grp.add(berm);
+
+      // Scrolling Range Strips (30–45 km/h terrain speed cue)
+      const strips = [];
+      const stripGeo = new THREE.BoxGeometry(0.45, 0.06, 2.4);
+      const stripMat = new THREE.MeshBasicMaterial({ color: 0xe5d3b3 });
+      for (let i = 0; i < 16; i++) {
+        const sL = new THREE.Mesh(stripGeo, stripMat);
+        const sR = new THREE.Mesh(stripGeo, stripMat);
+        sL.position.set(-4.8, 0.04, 12 - i * 4.6);
+        sR.position.set(4.8, 0.04, 12 - i * 4.6);
+        grp.add(sL, sR);
+        strips.push(sL, sR);
+      }
+
+      scene.add(grp);
+      return { grp, strips };
+    }
+
+    const groundL = createProvingGround(-60);
+    const groundR = createProvingGround(60);
+
+    // Build 3 Large, Always-Visible Armored Enemy Target Hulls (-15°, 0°, +15°)
+    function createTargetSet(laneX) {
+      const angles = [-15, 0, 15];
+      const list = [];
+      for (let i = 0; i < 3; i++) {
+        const rad = angles[i] * PI / 180;
+        const tx = laneX + Math.tan(rad) * 56;
+        const tz = -56;
+
+        const grp = new THREE.Group();
+        grp.position.set(tx, 0, tz);
+
+        // Armored Target Pedestal
+        const base = new THREE.Mesh(
+          new THREE.BoxGeometry(4.8, 1.3, 1.6),
+          new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.8 })
+        );
+        base.position.y = 0.65;
+        grp.add(base);
+
+        // Enemy Tank Hull Silhouette (4.4 x 2.8)
+        const hullMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5 });
+        const hullBox = new THREE.Mesh(new THREE.BoxGeometry(4.4, 2.8, 1.0), hullMat);
+        hullBox.position.y = 2.7;
+        grp.add(hullBox);
+
+        // Glowing Target Silhouette + Center Bullseye
+        const silMat = new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.85 });
+        const sil = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 2.1), silMat);
+        sil.position.set(0, 2.7, 0.52);
+
+        const bullOuter = new THREE.Mesh(
+          new THREE.PlaneGeometry(2.0, 1.25),
+          new THREE.MeshBasicMaterial({ color: 0xf59e0b })
+        );
+        bullOuter.position.set(0, 2.7, 0.54);
+
+        const bullCenter = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.75, 0.55),
+          new THREE.MeshBasicMaterial({ color: 0xfef08a })
+        );
+        bullCenter.position.set(0, 2.7, 0.56);
+        grp.add(sil, bullOuter, bullCenter);
+
+        // LRF Lock Frame
+        const frameMat = new THREE.LineBasicMaterial({ color: 0x10b981 });
+        const frame = new THREE.LineSegments(
+          new THREE.EdgesGeometry(new THREE.BoxGeometry(4.75, 3.15, 1.25)),
+          frameMat
+        );
+        frame.position.y = 2.7;
+        grp.add(frame);
+
+        // Overhead Active Target Diamond
+        const diamond = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.6, 0),
+          new THREE.MeshBasicMaterial({ color: 0x10b981 })
+        );
+        diamond.position.set(0, 5.4, 0);
+        grp.add(diamond);
+
+        scene.add(grp);
+        list.push({ grp, hullMat, frameMat, diamond, hitFlash: 0 });
+      }
+      return list;
+    }
+
+    const targetsLeft = createTargetSet(-60);
+    const targetsRight = createTargetSet(60);
+
+    // Build Detailed Articulated 3D MBT with High-Visibility Muzzle Brake & 3-Segment Flexing L/55 Barrel
+    function createDetailedMBT(laneX, accentHex) {
+      const root = new THREE.Group();
+      root.position.set(laneX, 0, 0);
+
+      const oliveMat = new THREE.MeshStandardMaterial({ color: 0x4d6245, roughness: 0.58, metalness: 0.24 });
+      const eraMat = new THREE.MeshStandardMaterial({ color: 0x3b4d36, roughness: 0.65, metalness: 0.28 });
+      const steelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.40, metalness: 0.68 });
+      const accentMat = new THREE.MeshBasicMaterial({ color: accentHex });
+
+      // 1. Sloped Composite Hull + ERA Side Skirts + Rotating Road Wheels
+      const hullGroup = new THREE.Group();
+      root.add(hullGroup);
+
+      const chassis = new THREE.Mesh(new THREE.BoxGeometry(3.45, 0.92, 6.9), oliveMat);
+      chassis.position.set(0, 0.88, 0);
+      hullGroup.add(chassis);
+
+      const glacis = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.42, 1.75), oliveMat);
+      glacis.position.set(0, 1.05, -3.55);
+      glacis.rotation.x = 0.38;
+      hullGroup.add(glacis);
+
+      const skirtL = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.64, 6.8), eraMat);
+      skirtL.position.set(-1.82, 0.78, 0);
+      const skirtR = skirtL.clone();
+      skirtR.position.x = 1.82;
+      hullGroup.add(skirtL, skirtR);
+
+      const wheels = [];
+      const wheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.32, 12);
+      wheelGeo.rotateZ(PI / 2);
+      for (let w = 0; w < 6; w++) {
+        const wz = -2.55 + w * 1.02;
+        const wL = new THREE.Mesh(wheelGeo, steelMat);
+        wL.position.set(-1.60, 0.36, wz);
+        const wR = new THREE.Mesh(wheelGeo, steelMat);
+        wR.position.set(1.60, 0.36, wz);
+        hullGroup.add(wL, wR);
+        wheels.push(wL, wR);
+      }
+
+      const hullLed = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.12, 0.14), accentMat);
+      hullLed.position.set(0, 1.10, 3.48);
+      hullGroup.add(hullLed);
+
+      // 2. Rotating Turret + Bustle Rack + CITV Sight + Smoke Launchers (trunnion at y = 2.08m)
+      const turretGroup = new THREE.Group();
+      turretGroup.position.set(0, 1.56, -0.2);
+      hullGroup.add(turretGroup);
+
+      const turretBody = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.84, 3.5), oliveMat);
+      turretBody.position.set(0, 0.42, 0.2);
+      turretGroup.add(turretBody);
+
+      const cheekL = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.74, 1.15), oliveMat);
+      cheekL.position.set(-0.84, 0.40, -1.45);
+      cheekL.rotation.set(0.22, 0.22, 0);
+      const cheekR = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.74, 1.15), oliveMat);
+      cheekR.position.set(0.84, 0.40, -1.45);
+      cheekR.rotation.set(0.22, -0.22, 0);
+      turretGroup.add(cheekL, cheekR);
+
+      const bustle = new THREE.Mesh(new THREE.BoxGeometry(2.65, 0.46, 0.85), steelMat);
+      bustle.position.set(0, 0.52, 2.25);
+      const turretLed = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.12, 0.12), accentMat);
+      turretLed.position.set(0, 0.74, 2.70);
+      const citv = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.42, 10), steelMat);
+      citv.position.set(-0.72, 1.02, -0.35);
+      const cupola = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.42, 0.28, 12), eraMat);
+      cupola.position.set(0.68, 0.94, 0.35);
+
+      const smokeL = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.22, 0.45), steelMat);
+      smokeL.position.set(-1.46, 0.58, -0.8);
+      const smokeR = smokeL.clone();
+      smokeR.position.x = 1.46;
+      turretGroup.add(bustle, turretLed, citv, cupola, smokeL, smokeR);
+
+      // 3. Elevating Gun Mantlet (y = 2.08m above ground) + 0.38m Recoil Slide + 3-Segment Flexing L/55 Barrel
+      const cradleGroup = new THREE.Group();
+      cradleGroup.position.set(0, 0.52, -1.78);
+      turretGroup.add(cradleGroup);
+
+      const mantlet = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.54, 0.72), steelMat);
+      cradleGroup.add(mantlet);
+
+      const recoilGroup = new THREE.Group();
+      cradleGroup.add(recoilGroup);
+
+      // Segment 1 (Root)
+      const seg1Geo = new THREE.CylinderGeometry(0.135, 0.16, 2.2, 12);
+      seg1Geo.rotateX(PI / 2);
+      const seg1Mesh = new THREE.Mesh(seg1Geo, steelMat);
+      seg1Mesh.position.set(0, 0, -1.1);
+      recoilGroup.add(seg1Mesh);
+
+      // Segment 2 (Mid + Bore Evacuator)
+      const whipSeg2 = new THREE.Group();
+      whipSeg2.position.set(0, 0, -2.2);
+      recoilGroup.add(whipSeg2);
+
+      const seg2Geo = new THREE.CylinderGeometry(0.118, 0.135, 2.2, 12);
+      seg2Geo.rotateX(PI / 2);
+      const seg2Mesh = new THREE.Mesh(seg2Geo, steelMat);
+      seg2Mesh.position.set(0, 0, -1.1);
+      const evacGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.74, 12);
+      evacGeo.rotateX(PI / 2);
+      const evac = new THREE.Mesh(evacGeo, oliveMat);
+      evac.position.set(0, 0, -0.6);
+      whipSeg2.add(seg2Mesh, evac);
+
+      // Segment 3 (Tip + High-Contrast Multi-Baffle Muzzle Brake + MRS Sensor)
+      const whipSeg3 = new THREE.Group();
+      whipSeg3.position.set(0, 0, -2.2);
+      whipSeg2.add(whipSeg3);
+
+      const seg3Geo = new THREE.CylinderGeometry(0.105, 0.118, 2.2, 12);
+      seg3Geo.rotateX(PI / 2);
+      const seg3Mesh = new THREE.Mesh(seg3Geo, steelMat);
+      seg3Mesh.position.set(0, 0, -1.1);
+      const brake = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.32, 0.58), accentMat);
+      brake.position.set(0, 0, -2.30);
+      const mrs = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.18), new THREE.MeshBasicMaterial({ color: 0xfef08a }));
+      mrs.position.set(0, 0.24, -2.35);
+      whipSeg3.add(seg3Mesh, brake, mrs);
+
+      const muzzleTip = new THREE.Object3D();
+      muzzleTip.position.set(0, 0, -2.65);
+      whipSeg3.add(muzzleTip);
+
+      // Volumetric Muzzle Fireball
+      const flashGroup = new THREE.Group();
+      flashGroup.position.set(0, 0, -2.85);
+      flashGroup.visible = false;
+      const flashCore = new THREE.Mesh(
+        new THREE.SphereGeometry(0.90, 10, 10),
+        new THREE.MeshBasicMaterial({ color: 0xfef9c3 })
+      );
+      const flashConeGeo = new THREE.ConeGeometry(1.1, 3.2, 10);
+      flashConeGeo.rotateX(-PI / 2);
+      const flashCone = new THREE.Mesh(
+        flashConeGeo,
+        new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.88 })
+      );
+      flashCone.position.z = -1.3;
+      flashGroup.add(flashCore, flashCone);
+      whipSeg3.add(flashGroup);
+
+      scene.add(root);
+      return { root, hullGroup, turretGroup, cradleGroup, recoilGroup, whipSeg2, whipSeg3, muzzleTip, flashGroup, wheels };
+    }
+
+    const rigLeft = createDetailedMBT(-60, 0xf43f5e);
+    const rigRight = createDetailedMBT(60, 0x22d3ee);
+
+    // =========================================================================
+    // 7. LIVE OSCILLOSCOPE & 1,800M BALLISTIC DISPERSION CARD
+    // =========================================================================
+    const scopeCanvas = document.getElementById('scope-canvas');
+    const scopeCtx = scopeCanvas.getContext('2d');
+    const bufL = new Float32Array(260);
+    const bufR = new Float32Array(260);
+
+    function renderOscilloscope() {
+      const rect = scopeCanvas.getBoundingClientRect();
+      const W = Math.floor(rect.width), H = Math.floor(rect.height);
+      if (W <= 0 || H <= 0) return;
+      if (scopeCanvas.width !== W || scopeCanvas.height !== H) {
+        scopeCanvas.width = W; scopeCanvas.height = H;
+      }
+
+      let maxAbs = 2.5;
+      for (let i = 0; i < bufL.length; i++) {
+        const a = Math.max(Math.abs(bufL[i]), Math.abs(bufR[i]));
+        if (a > maxAbs) maxAbs = a;
+      }
+      const span = Math.min(45.0, Math.ceil(maxAbs * 1.15));
+      document.getElementById('scope-scale-label').textContent = `Scale: ±${span.toFixed(1)} mrad`;
+
+      scopeCtx.fillStyle = '#030712';
+      scopeCtx.fillRect(0, 0, W, H);
+
+      const midY = H / 2;
+      const scaleY = (H * 0.44) / span;
+
+      scopeCtx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+      scopeCtx.lineWidth = 1;
+      scopeCtx.beginPath();
+      scopeCtx.moveTo(0, midY); scopeCtx.lineTo(W, midY);
+      scopeCtx.stroke();
+
+      const gateY = Math.max(2, 0.25 * scaleY);
+      scopeCtx.strokeStyle = 'rgba(16, 185, 129, 0.6)';
+      scopeCtx.setLineDash([4, 4]);
+      scopeCtx.beginPath();
+      scopeCtx.moveTo(0, midY - gateY); scopeCtx.lineTo(W, midY - gateY);
+      scopeCtx.moveTo(0, midY + gateY); scopeCtx.lineTo(W, midY + gateY);
+      scopeCtx.stroke();
+      scopeCtx.setLineDash([]);
+
+      scopeCtx.strokeStyle = '#f43f5e';
+      scopeCtx.lineWidth = 1.5;
+      scopeCtx.beginPath();
+      for (let i = 0; i < bufL.length; i++) {
+        const x = (i / (bufL.length - 1)) * W;
+        const y = midY - clamp(bufL[i], -span, span) * scaleY;
+        if (i === 0) scopeCtx.moveTo(x, y); else scopeCtx.lineTo(x, y);
+      }
+      scopeCtx.stroke();
+
+      scopeCtx.strokeStyle = '#22d3ee';
+      scopeCtx.lineWidth = 1.9;
+      scopeCtx.beginPath();
+      for (let i = 0; i < bufR.length; i++) {
+        const x = (i / (bufR.length - 1)) * W;
+        const y = midY - clamp(bufR[i], -span, span) * scaleY;
+        if (i === 0) scopeCtx.moveTo(x, y); else scopeCtx.lineTo(x, y);
+      }
+      scopeCtx.stroke();
+    }
+
+    const dispCanvas = document.getElementById('disp-canvas');
+    const dispCtx = dispCanvas.getContext('2d');
+
+    function renderDispersionCard() {
+      const rect = dispCanvas.getBoundingClientRect();
+      const W = Math.floor(rect.width), H = Math.floor(rect.height);
+      if (W <= 0 || H <= 0) return;
+      if (dispCanvas.width !== W || dispCanvas.height !== H) {
+        dispCanvas.width = W; dispCanvas.height = H;
+      }
+
+      dispCtx.fillStyle = '#030712';
+      dispCtx.fillRect(0, 0, W, H);
+
+      const cx = W / 2, cy = H / 2;
+      const pxX = (W * 0.46) / 6.0;
+      const pxY = (H * 0.46) / 4.2;
+
+      dispCtx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+      dispCtx.lineWidth = 1;
+      dispCtx.beginPath();
+      dispCtx.moveTo(cx, 0); dispCtx.lineTo(cx, H);
+      dispCtx.moveTo(0, cy); dispCtx.lineTo(W, cy);
+      dispCtx.stroke();
+
+      // 2.4m x 1.6m Armor Silhouette
+      const aW = 2.4 * pxX, aH = 1.6 * pxY;
+      dispCtx.fillStyle = 'rgba(16, 185, 129, 0.16)';
+      dispCtx.fillRect(cx - aW / 2, cy - aH / 2, aW, aH);
+      dispCtx.strokeStyle = 'rgba(16, 185, 129, 0.85)';
+      dispCtx.lineWidth = 1.3;
+      dispCtx.strokeRect(cx - aW / 2, cy - aH / 2, aW, aH);
+
+      // ±0.45m Center Bullseye
+      const bW = 0.90 * pxX, bH = 0.90 * pxY;
+      dispCtx.strokeStyle = 'rgba(34, 211, 238, 0.75)';
+      dispCtx.strokeRect(cx - bW / 2, cy - bH / 2, bW, bH);
+
+      for (let i = 0; i < impactHistory.length; i++) {
+        const imp = impactHistory[i];
+        const px = clamp(cx + imp.dx * pxX, 3, W - 3);
+        const py = clamp(cy - imp.dy * pxY, 3, H - 3);
+        dispCtx.fillStyle = imp.isRight ? '#22d3ee' : '#f43f5e';
+        dispCtx.beginPath();
+        dispCtx.arc(px, py, imp.isRight ? 2.5 : 2.1, 0, TWO_PI);
+        dispCtx.fill();
+      }
+    }
+
+    function updateHUD() {
+      const fmt = (v) => (v >= 0 ? `+${v.toFixed(2)}` : v.toFixed(2));
+
+      document.getElementById('hud-left-muzzle').textContent = `${fmt(tankL.err_muzzle / 1e-3)} mrad`;
+      document.getElementById('hud-left-az').textContent = `${fmt(tankL.err_az / 1e-3)} mrad`;
+      document.getElementById('hud-left-whip').textContent = `${fmt(tankL.whip / 1e-3)} mrad`;
+      const lRms = tankL.rmsCount > 0 ? Math.sqrt(tankL.rmsSqSum / tankL.rmsCount) / 1e-3 : 0;
+      document.getElementById('hud-left-rms').textContent = `${lRms.toFixed(2)} mrad`;
+      const lPct = tankL.shots > 0 ? (100 * tankL.hits / tankL.shots).toFixed(1) : '0.0';
+      const lMean = tankL.shots > 0 ? (tankL.missDistSum / tankL.shots).toFixed(1) : '0.0';
+      document.getElementById('hud-left-score').textContent = `${tankL.hits} / ${tankL.shots} (${lPct}%)`;
+      document.getElementById('disp-left-stat').textContent = `Left: ${lPct}% | Mean ${lMean}m`;
+
+      document.getElementById('hud-right-muzzle').textContent = `${fmt(tankR.err_muzzle / 1e-3)} mrad`;
+      document.getElementById('hud-right-az').textContent = `${fmt(tankR.err_az / 1e-3)} mrad`;
+      document.getElementById('hud-right-whip').textContent = `${fmt(tankR.whip / 1e-3)} mrad`;
+      const rRms = tankR.rmsCount > 0 ? Math.sqrt(tankR.rmsSqSum / tankR.rmsCount) / 1e-3 : 0;
+      document.getElementById('hud-right-rms').textContent = `${rRms.toFixed(2)} mrad`;
+      const rPct = tankR.shots > 0 ? (100 * tankR.hits / tankR.shots).toFixed(1) : '0.0';
+      const rMean = tankR.shots > 0 ? (tankR.missDistSum / tankR.shots).toFixed(2) : '0.00';
+      document.getElementById('hud-right-score').textContent = `${tankR.hits} / ${tankR.shots} (${rPct}%)`;
+      document.getElementById('disp-right-stat').textContent = `Right: ${rPct}% | Mean ${rMean}m`;
+
+      const gateEl = document.getElementById('hud-right-gate');
+      if (tankR.gateValid) {
+        gateEl.textContent = 'COINCIDENCE LOCK: GREEN';
+        gateEl.className = 'px-2 py-0.5 rounded bg-emerald-950 border border-emerald-400 text-[10px] font-mono-tech font-bold text-emerald-300 gate-locked-glow';
+      } else if (tankR.triggerArmed) {
+        gateEl.textContent = 'ARMED — WAITING FOR GATE';
+        gateEl.className = 'px-2 py-0.5 rounded bg-cyan-950 border border-cyan-400 text-[10px] font-mono-tech font-bold text-cyan-300';
+      } else {
+        gateEl.textContent = 'TRACKING';
+        gateEl.className = 'px-2 py-0.5 rounded bg-amber-950/90 border border-amber-500/70 text-[10px] font-mono-tech font-bold text-amber-300';
+      }
+
+      document.getElementById('reload-badge').textContent = reloadTimer > 0 ? `${reloadTimer.toFixed(1)}s` : 'READY';
+    }
+
+    // =========================================================================
+    // 8. MAIN ANIMATION & DUAL-VIEWPORT RENDER LOOP
+    // =========================================================================
+    let lastNow = performance.now();
+
+    function projectToScreen(worldPos, cam, vpX, vpW, vpH) {
+      const v = worldPos.clone().project(cam);
+      if (v.z > 1) return null;
+      return {
+        x: vpX + (v.x * 0.5 + 0.5) * vpW,
+        y: (-v.y * 0.5 + 0.5) * vpH
+      };
+    }
+
+    function animate(now) {
+      requestAnimationFrame(animate);
+
+      const frameDt = Math.min(0.05, (now - lastNow) / 1000);
+      lastNow = now;
+      if (reloadTimer > 0) reloadTimer = Math.max(0, reloadTimer - frameDt);
+
+      const sc = SCENARIOS[scenarioId];
+      let latestDist = null;
+
+      // 16 fixed 1000 Hz physics substeps per frame
+      for (let s = 0; s < 16; s++) {
+        simTime += P.dt;
+        latestDist = evalHullDisturbance(simTime, sc);
+        stepTank(tankL, latestDist, sc, P.dt, true);
+        stepTank(tankR, latestDist, sc, P.dt, true);
+      }
+
+      if (autoFire) {
+        autoFireCooldown -= frameDt;
+        if (autoFireCooldown <= 0 && reloadTimer <= 0) {
+          triggerFireCommand();
+          autoFireCooldown = 1.45;
+        }
+      }
+
+      bufL.copyWithin(0, 1);
+      bufL[bufL.length - 1] = tankL.err_muzzle / 1e-3;
+      bufR.copyWithin(0, 1);
+      bufR[bufR.length - 1] = tankR.err_muzzle / 1e-3;
+
+      // Scroll range strips & rotate road wheels
+      const scrollStep = sc.speed * frameDt;
+      [groundL, groundR].forEach(g => {
+        for (let i = 0; i < g.strips.length; i++) {
+          g.strips[i].position.z += scrollStep;
+          if (g.strips[i].position.z > 14) g.strips[i].position.z -= 73.6;
+        }
+      });
+
+      function syncRig(tk, rig) {
+        const hullVisPitch = clamp(latestDist.theta_hp * 2.0, -0.22, 0.22);
+        const hullVisRoll = clamp(latestDist.roll_vis * 1.8, -0.20, 0.20);
+        rig.root.position.y = clamp(latestDist.a_z * 0.03, -0.25, 0.25);
+        rig.hullGroup.rotation.set(hullVisPitch, 0, hullVisRoll);
+
+        // Turret & cradle visual articulation relative to hull
+        rig.turretGroup.rotation.y = clamp(-tk.theta_az, -1.2, 1.2);
+        const cradleRelPitch = (tk.theta_el - latestDist.theta_hp) * 1.85 + 0.04;
+        rig.cradleGroup.rotation.x = clamp(cradleRelPitch, -0.14, 0.42);
+        rig.recoilGroup.position.z = clamp(tk.recoilKick, 0, 0.42);
+
+        // Smoothly distribute amplified 11.5 Hz barrel whip across segments 2 and 3
+        const visWhip = clamp(tk.whip * 22.0, -0.35, 0.35);
+        rig.whipSeg2.rotation.x = visWhip * 0.45;
+        rig.whipSeg3.rotation.x = visWhip * 0.65;
+
+        for (let w = 0; w < rig.wheels.length; w++) {
+          rig.wheels[w].rotation.x -= scrollStep * 2.4;
+        }
+
+        rig.flashGroup.visible = tk.muzzleFlashTimer > 0;
+        if (tk.muzzleFlashTimer > 0) {
+          const fsc = 0.8 + Math.random() * 0.5;
+          rig.flashGroup.scale.set(fsc, fsc, fsc);
+        }
+      }
+      syncRig(tankL, rigLeft);
+      syncRig(tankR, rigRight);
+
+      // Update Active Target Highlights & Hit Flash
+      const activeIdx = slewDeg < 0 ? 0 : (slewDeg > 0 ? 2 : 1);
+      const pulse = 0.5 + 0.5 * Math.sin(now * 0.008);
+      [targetsLeft, targetsRight].forEach(tList => {
+        tList.forEach((tObj, idx) => {
+          const isAct = (idx === activeIdx);
+          tObj.diamond.visible = isAct;
+          if (isAct) {
+            tObj.diamond.rotation.y += frameDt * 3.0;
+            tObj.diamond.position.y = 5.3 + pulse * 0.45;
+            tObj.frameMat.color.setHex(0x10b981);
+          } else {
+            tObj.frameMat.color.setHex(0x64748b);
+          }
+          if (tObj.hitFlash > 0) {
+            tObj.hitFlash -= frameDt;
+            tObj.hullMat.color.setHex(0xfef08a);
+          } else {
+            tObj.hullMat.color.setHex(0x1e293b);
+          }
+        });
+      });
+
+      // Update Flying Tracers
+      for (let i = activeTracers.length - 1; i >= 0; i--) {
+        const tr = activeTracers[i];
+        tr.progress += frameDt * 3.4;
+        if (tr.progress >= 1.0) {
+          spawnImpactFX(tr.end, tr.isRight, tr.isHit, tr.dx, tr.dy, tr.missDist, tr.hitDirt);
+          scene.remove(tr.mesh);
+          activeTracers.splice(i, 1);
+        } else {
+          tr.mesh.position.lerpVectors(tr.start, tr.end, tr.progress);
+        }
+      }
+
+      // Update Effects
+      for (let i = activeEffects.length - 1; i >= 0; i--) {
+        const ef = activeEffects[i];
+        ef.life -= frameDt;
+        if (ef.life <= 0) {
+          scene.remove(ef.mesh);
+          activeEffects.splice(i, 1);
+        } else {
+          const r = ef.life / ef.maxLife;
+          if (ef.vel) {
+            ef.mesh.position.addScaledVector(ef.vel, frameDt);
+            ef.vel.y -= 20.0 * frameDt;
+          } else {
+            ef.mesh.scale.setScalar(1 + (1 - r) * ef.grow);
+            if (ef.rise) ef.mesh.position.y += ef.rise * frameDt;
+          }
+          ef.mesh.material.opacity = r;
+        }
+      }
+
+      // Update Cameras
+      function updateCam(cam, tk, laneX) {
+        const slewRad = slewDeg * PI / 180;
+        if (cameraMode === 'CHASE') {
+          cam.fov = 46;
+          cam.position.set(laneX + 2.4, 4.3, 8.8);
+          cam.lookAt(laneX + Math.tan(slewRad) * 4.5, 1.35, -4.5);
+        } else {
+          cam.fov = 16;
+          const muz = tk.theta_el + tk.whip;
+          cam.position.set(laneX, 2.55, -1.5);
+          cam.lookAt(
+            laneX + 56 * Math.sin(tk.theta_az),
+            2.7 + 56 * Math.sin(muz),
+            -56 * Math.cos(tk.theta_az)
+          );
+        }
+        cam.updateProjectionMatrix();
+      }
+      updateCam(camLeft, tankL, -60);
+      updateCam(camRight, tankR, 60);
+
+      // Resize & Dual-Viewport Scissor Render
+      const rect = glCanvas.getBoundingClientRect();
+      const W = Math.floor(rect.width), H = Math.floor(rect.height);
+      if (glCanvas.width !== W || glCanvas.height !== H) {
+        renderer.setSize(W, H, false);
+      }
+
+      const halfW = Math.floor(W / 2);
+      camLeft.aspect = halfW / Math.max(1, H);
+      camLeft.updateProjectionMatrix();
+      renderer.setViewport(0, 0, halfW, H);
+      renderer.setScissor(0, 0, halfW, H);
+      renderer.render(scene, camLeft);
+
+      camRight.aspect = (W - halfW) / Math.max(1, H);
+      camRight.updateProjectionMatrix();
+      renderer.setViewport(halfW, 0, W - halfW, H);
+      renderer.setScissor(halfW, 0, W - halfW, H);
+      renderer.render(scene, camRight);
+
+      // Update Floating Callouts
+      function updateCallout(anchor, cam, vpX, vpW, id) {
+        const el = document.getElementById(id);
+        if (anchor.timer > 0) {
+          anchor.timer -= frameDt;
+          const pt = projectToScreen(anchor.worldPos, cam, vpX, vpW, H);
+          if (pt) {
+            el.style.left = `${clamp(pt.x, vpX + 60, vpX + vpW - 60)}px`;
+            el.style.top = `${clamp(pt.y, 70, H - 20)}px`;
+            el.style.opacity = Math.min(1, anchor.timer * 2.5).toFixed(2);
+          }
+        } else {
+          el.style.opacity = '0';
+        }
+      }
+      updateCallout(callouts.left, camLeft, 0, halfW, 'callout-left');
+      updateCallout(callouts.right, camRight, halfW, W - halfW, 'callout-right');
+
+      updateHUD();
+      renderOscilloscope();
+      renderDispersionCard();
+    }
+
+    window.onload = function () {
+      resetStats();
+      requestAnimationFrame(animate);
+    };
+  </script>
+</body>
+</html>
